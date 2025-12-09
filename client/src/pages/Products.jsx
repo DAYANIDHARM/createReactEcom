@@ -1,3 +1,4 @@
+// Products.jsx
 import React, { useEffect, useRef, useState } from "react";
 import Sidebar from "../components/Sidebar";
 import axios from "axios";
@@ -42,7 +43,7 @@ export default function Products() {
   const [currentPage, setCurrentPage] = useState(1);
   const productsPerPage = 10;
 
-  // ---------- Fetch products from backend (Option A) ----------
+  // ---------- Fetch products from backend ----------
   const fetchUserProducts = async () => {
     if (!email) return;
     try {
@@ -53,9 +54,8 @@ export default function Products() {
       setProducts(list);
       setFilteredProducts(list);
       setCurrentPage(1);
-      // update sessionStorage to keep things consistent
-      const updatedUser = { ...serverUser };
-      sessionStorage.setItem("user", JSON.stringify(updatedUser));
+      // keep sessionStorage consistent
+      sessionStorage.setItem("user", JSON.stringify(serverUser || {}));
     } catch (err) {
       console.error("Fetch error:", err);
       setMessage(err.response?.data?.message || "Failed to load products");
@@ -160,7 +160,7 @@ export default function Products() {
       return;
     }
 
-    // validation simple
+    // simple validation
     if (!form.productName || !form.productPrice) {
       setMessage("Please fill required fields.");
       setTimeout(() => setMessage(""), 2500);
@@ -333,7 +333,6 @@ export default function Products() {
                     alt="preview"
                     style={{ width: 80, height: 80, objectFit: "cover", borderRadius: 8 }}
                   />
-                  {/* blue glowing close circle positioned slightly outside top-right */}
                   <button
                     type="button"
                     onClick={clearSelectedImage}

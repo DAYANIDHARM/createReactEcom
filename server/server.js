@@ -138,7 +138,7 @@ app.delete("/delete-product/:userId/:productId", async (req, res) => {
       return res.status(400).json({ message: "Invalid product ID" });
     }
 
-    const prodId = new mongoose.Types.ObjectId(productId); // ✅ fixed
+    const prodId = new mongoose.Types.ObjectId(productId);
     const originalLength = user.products.length;
     user.products = user.products.filter(p => !p._id.equals(prodId));
 
@@ -154,8 +154,7 @@ app.delete("/delete-product/:userId/:productId", async (req, res) => {
   }
 });
 
-
-// UPDATE PRODUCT
+// UPDATE PRODUCT (existing)
 app.patch("/update-product/:userId/:productId", upload.single("productImage"), async (req, res) => {
   const { userId, productId } = req.params;
   const { productName, productPrice, bankSettlementPrice, customerReturnPrice, stock } = req.body;
@@ -174,7 +173,7 @@ app.patch("/update-product/:userId/:productId", upload.single("productImage"), a
     if (productPrice) prod.productPrice = productPrice;
     if (bankSettlementPrice) prod.bankSettlementPrice = bankSettlementPrice;
     if (customerReturnPrice) prod.customerReturnPrice = customerReturnPrice;
-    if (stock) prod.stock = Number(stock);
+    if (stock !== undefined) prod.stock = Number(stock);
     if (productImage) prod.productImage = productImage;
 
     await user.save();
@@ -185,8 +184,49 @@ app.patch("/update-product/:userId/:productId", upload.single("productImage"), a
   }
 });
 
+/*
+  NEW: BULK STOCK UPDATE
+  Request:
+    PATCH /bulk-update-stock/:userId
+    Body: { updates: [ { productId: "...", stock: 123 }, ... ] }
+  Response: { message, products }
+*/
+app.patch("/bulk-update-stock/:userId", async (req, res) => {
+  const { userId } = req.params;
+  const { updates } = req.body;
 
+  if (!Array.isArray(updates)) {
+    return res.status(400).json({ message: "Invalid updates payload" });
+  }
 
+  try {
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    // Build a map for quick lookup
+    const updatesMap = {};
+    updates.forEach((u) => {
+      if (u.productId && typeof u.stock !== "undefined") {
+        updatesMap[u.productId] = Number(u.stock);
+      }
+    });
+
+    // Apply updates
+    let applied = 0;
+    user.products.forEach((p) => {
+      if (updatesMap.hasOwnProperty(p._id.toString())) {
+        p.stock = updatesMap[p._id.toString()];
+        applied += 1;
+      }
+    });
+
+    await user.save();
+    res.status(200).json({ message: `Bulk update applied to ${applied} product(s)`, products: user.products });
+  } catch (err) {
+    console.error("Bulk update error:", err);
+    res.status(500).json({ message: "Failed to apply bulk update" });
+  }
+});
 
 // ------------------- Start Server -------------------
 const PORT = 5000;
