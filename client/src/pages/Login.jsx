@@ -19,7 +19,7 @@ export default function Login() {
     }
 
     try {
-      const response = await axios.post("http://localhost:5000/login", input);
+      const response = await axios.post("http://localhost:5000/api/login", input);
       const user = response.data.user;
 
       if (!user) {

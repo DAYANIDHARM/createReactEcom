@@ -1,3 +1,5 @@
+require("dotenv").config();
+// server.js
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
@@ -9,6 +11,8 @@ const fs = require("fs");
 const app = express();
 app.use(cors());
 app.use(bodyParser.json());
+app.use(express.json());
+
 
 // Ensure uploads folder exists
 const uploadDir = path.join(__dirname, "uploads");
@@ -25,19 +29,41 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 // Connect to MongoDB
-mongoose.connect("mongodb://localhost:27017/onlinebusiness")
-  .then(() => console.log("MongoDB connected"))
-  .catch(err => console.error("MongoDB connection error:", err));
+const MONGO_URL = process.env.MONGO_URL;
+
+mongoose
+  .connect(process.env.MONGO_URL)
+  .then(() => console.log("MongoDB Connected"))
+  .catch((err) => console.log("DB Error:", err));
+
+
+// ------------------- Schemas -------------------
 
 // Product sub-schema
 const productSchema = new mongoose.Schema({
   productName: { type: String, required: true },
   productImage: { type: String },
-  productPrice: { type: String },
+  productPrice: { type: String }, // storing price as string if you prefer; consider Number
   bankSettlementPrice: { type: String },
   customerReturnPrice: { type: String },
   stock: { type: Number, default: 0 },
-});
+}, { timestamps: false });
+
+// Order sub-schema
+const orderSchema = new mongoose.Schema({
+  productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  productName: { type: String, required: true },
+  productPrice: { type: Number, required: true }, // product price
+  bankSettlementPrice: { type: String }, // <- added this
+  quantity: { type: Number, required: true, min: 1 },
+  totalAmount: { type: Number, required: true },
+  customerName: { type: String, required: true },
+  customerPhone: { type: String },
+  customerAddress: { type: String },
+  status: { type: String, enum: ["pending","confirmed","shipped","delivered","cancelled"], default: "pending" },
+  createdAt: { type: Date, default: Date.now },
+}, { timestamps: true });
+
 
 // User schema
 const userSchema = new mongoose.Schema({
@@ -45,14 +71,51 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true },
   password: { type: String, required: true },
   products: [productSchema],
+  orders: [orderSchema],
+}, { 
+  timestamps: true,
+  collection: "test1" 
 });
 
-const User = mongoose.model("test1", userSchema);
+const User = mongoose.model("User", userSchema);
 
-// ------------------- Routes -------------------
+
+// ------------------- Helper functions -------------------
+
+/**
+ * Find user by email and return or throw error
+ */
+async function getUserByEmailOrThrow(email) {
+  const user = await User.findOne({ email });
+  if (!user) {
+    const err = new Error("User not found");
+    err.status = 404;
+    throw err;
+  }
+  return user;
+}
+
+/**
+ * Validate product exists in user's product list. Returns product object
+ */
+function findProductInUser(user, productId) {
+  if (!mongoose.Types.ObjectId.isValid(productId)) return null;
+  return user.products.id(productId) || null;
+}
+
+/**
+ * Parse price value stored as string to number safely
+ */
+const parsePriceToNumber = (price) => {
+  if (typeof price === "number") return price;
+  if (!price) return 0;
+  return Number(String(price).replace(/[^0-9.]/g, "")) || 0;
+};
+
+// ------------------- Routes (prefixed with /api) -------------------
 
 // Signup
-app.post("/signup", async (req, res) => {
+app.post("/api/signup", async (req, res) => {
   const { name, email, password } = req.body;
   if (!name || !email || !password) return res.status(400).json({ message: "Please fill all fields" });
 
@@ -64,12 +127,13 @@ app.post("/signup", async (req, res) => {
     await newUser.save();
     res.status(201).json({ message: "User created successfully", user: newUser });
   } catch (err) {
+    console.error("Signup error:", err);
     res.status(500).json({ message: "Server error" });
   }
 });
 
 // Login
-app.post("/login", async (req, res) => {
+app.post("/api/login", async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ message: "Please fill all fields" });
 
@@ -79,24 +143,178 @@ app.post("/login", async (req, res) => {
 
     res.status(200).json({ message: "Login successful", user });
   } catch (err) {
+    console.error("Login error:", err);
     res.status(500).json({ message: "Server error" });
   }
 });
 
 // Get user info
-app.get("/user/:email", async (req, res) => {
+app.get("/api/user/:email", async (req, res) => {
   const { email } = req.params;
   try {
-    const user = await User.findOne({ email });
-    if (!user) return res.status(404).json({ message: "User not found" });
+    const user = await getUserByEmailOrThrow(email);
     res.status(200).json({ user });
   } catch (err) {
-    res.status(500).json({ message: "Server error" });
+    res.status(err.status || 500).json({ message: err.message || "Server error" });
+  }
+});
+
+// Get user's products
+app.get("/api/user/:email/products", async (req, res) => {
+  const { email } = req.params;
+  try {
+    const user = await getUserByEmailOrThrow(email);
+    res.status(200).json({ products: user.products });
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message || "Server error" });
+  }
+});
+
+// Get user's orders
+// Get user's orders with bankSettlementPrice
+app.get("/api/user/:email/orders", async (req, res) => {
+  const { email } = req.params;
+  try {
+    const user = await getUserByEmailOrThrow(email);
+
+    const enrichedOrders = user.orders.map(order => {
+      const product = user.products.id(order.productId);
+      return {
+        ...order.toObject(),
+        bankSettlementPrice: product ? parsePriceToNumber(product.bankSettlementPrice) : 0
+      };
+    });
+
+    res.status(200).json({ orders: enrichedOrders });
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message || "Server error" });
+  }
+});
+
+
+
+// Create a new order for an existing product (only for products inside this user's products)
+app.post("/api/user/:email/orders", async (req, res) => {
+  const { email } = req.params;
+  const { productId, quantity = 1, customerName, customerPhone = "", customerAddress = "" } = req.body;
+
+  if (!productId || !customerName) return res.status(400).json({ message: "productId and customerName are required" });
+
+  try {
+    const user = await getUserByEmailOrThrow(email);
+    const prod = findProductInUser(user, productId);
+    if (!prod) return res.status(404).json({ message: "Product not found" });
+
+    const qty = Number(quantity);
+    if (qty > prod.stock) return res.status(400).json({ message: `Only ${prod.stock} items in stock` });
+
+    const productPriceNum = parsePriceToNumber(prod.productPrice);
+    const bankPriceNum = parsePriceToNumber(prod.bankSettlementPrice);
+
+    const newOrder = {
+      productId: prod._id,
+      productName: prod.productName,
+      productPrice: productPriceNum,
+      bankSettlementPrice: bankPriceNum,
+      quantity: qty,
+      totalAmount: productPriceNum * qty,
+      customerName,
+      customerPhone,
+      customerAddress,
+      status: "pending",
+      createdAt: new Date(),
+    };
+
+    user.orders.push(newOrder);
+    prod.stock -= qty;
+    await user.save();
+
+    res.status(201).json({ message: "Order created", order: user.orders[user.orders.length - 1] });
+  } catch (err) {
+    console.error(err);
+    res.status(err.status || 500).json({ message: err.message || "Server error" });
+  }
+});
+
+
+
+// Update order (e.g., status or quantity)
+app.patch("/api/user/:email/orders/:orderId", async (req, res) => {
+  const { email, orderId } = req.params;
+  const { status, quantity } = req.body;
+
+  try {
+    const user = await getUserByEmailOrThrow(email);
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) return res.status(400).json({ message: "Invalid order ID" });
+
+    const order = user.orders.id(orderId);
+    if (!order) return res.status(404).json({ message: "Order not found" });
+
+    // If updating quantity, adjust stock accordingly (increase or decrease)
+    if (typeof quantity !== "undefined") {
+      const newQty = Number(quantity);
+      if (newQty < 1) return res.status(400).json({ message: "Quantity must be at least 1" });
+
+      // find product in user's products
+      const prod = findProductInUser(user, order.productId);
+      if (!prod) return res.status(404).json({ message: "Associated product not found" });
+
+      const diff = newQty - order.quantity; // positive => need more stock; negative => return stock
+      if (diff > 0 && prod.stock < diff) {
+        return res.status(400).json({ message: `Insufficient stock to increase quantity. Available: ${prod.stock}` });
+      }
+
+      prod.stock = prod.stock - diff;
+      order.quantity = newQty;
+      order.totalAmount = order.productPrice * newQty;
+    }
+
+    if (status) {
+      // validate allowed statuses
+      const allowed = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
+      if (!allowed.includes(status)) return res.status(400).json({ message: "Invalid status value" });
+      order.status = status;
+    }
+
+    await user.save();
+    res.status(200).json({ message: "Order updated", order, products: user.products });
+  } catch (err) {
+    console.error("Update order error:", err);
+    res.status(err.status || 500).json({ message: err.message || "Server error" });
+  }
+});
+
+// Delete/cancel an order: restore stock and remove order
+app.delete("/api/user/:email/orders/:orderId", async (req, res) => {
+  const { email, orderId } = req.params;
+  try {
+    const user = await getUserByEmailOrThrow(email);
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) return res.status(400).json({ message: "Invalid order ID" });
+
+    const order = user.orders.id(orderId);
+    if (!order) return res.status(404).json({ message: "Order not found" });
+
+    // restore product stock
+    const prod = findProductInUser(user, order.productId);
+    if (prod) {
+      prod.stock = prod.stock + order.quantity;
+    }
+
+    // remove order
+    order.remove();
+
+    await user.save();
+    res.status(200).json({ message: "Order deleted and stock restored", products: user.products, orders: user.orders });
+  } catch (err) {
+    console.error("Delete order error:", err);
+    res.status(err.status || 500).json({ message: err.message || "Server error" });
   }
 });
 
 // Add a new product for a user
-app.post("/add-product/:email", upload.single("productImage"), async (req, res) => {
+app.post("/api/add-product/:email", upload.single("productImage"), async (req, res) => {
   const { email } = req.params;
   const { productName, productPrice, bankSettlementPrice, customerReturnPrice, stock } = req.body;
   const productImage = req.file ? `/uploads/${req.file.filename}` : "";
@@ -104,8 +322,7 @@ app.post("/add-product/:email", upload.single("productImage"), async (req, res) 
   if (!productName) return res.status(400).json({ message: "Product name is required" });
 
   try {
-    const user = await User.findOne({ email });
-    if (!user) return res.status(404).json({ message: "User not found" });
+    const user = await getUserByEmailOrThrow(email);
 
     // Add new product
     user.products.push({
@@ -114,20 +331,19 @@ app.post("/add-product/:email", upload.single("productImage"), async (req, res) 
       productPrice,
       bankSettlementPrice,
       customerReturnPrice,
-      stock: Number(stock),
+      stock: Number(stock) || 0,
     });
 
     await user.save();
     res.status(201).json({ message: "Product added successfully", products: user.products });
   } catch (err) {
-    console.error(err);
+    console.error("Add product error:", err);
     res.status(500).json({ message: "Server error" });
   }
 });
 
-// DELETE PRODUCT
 // DELETE PRODUCT by userId
-app.delete("/delete-product/:userId/:productId", async (req, res) => {
+app.delete("/api/delete-product/:userId/:productId", async (req, res) => {
   const { userId, productId } = req.params;
 
   try {
@@ -139,6 +355,14 @@ app.delete("/delete-product/:userId/:productId", async (req, res) => {
     }
 
     const prodId = new mongoose.Types.ObjectId(productId);
+
+    // Before deleting product, also remove any orders related to it or handle them
+    // Here we'll fail the deletion if there are orders referencing this product (you can change this behavior)
+    const hasOrders = user.orders.some(o => o.productId && o.productId.equals(prodId));
+    if (hasOrders) {
+      return res.status(400).json({ message: "Cannot delete product with existing orders. Cancel/remove related orders first." });
+    }
+
     const originalLength = user.products.length;
     user.products = user.products.filter(p => !p._id.equals(prodId));
 
@@ -149,13 +373,13 @@ app.delete("/delete-product/:userId/:productId", async (req, res) => {
     await user.save();
     res.status(200).json({ message: "Product deleted successfully", products: user.products });
   } catch (err) {
-    console.error("Delete error:", err);
+    console.error("Delete product error:", err);
     res.status(500).json({ message: "Failed to delete product" });
   }
 });
 
 // UPDATE PRODUCT (existing)
-app.patch("/update-product/:userId/:productId", upload.single("productImage"), async (req, res) => {
+app.patch("/api/update-product/:userId/:productId", upload.single("productImage"), async (req, res) => {
   const { userId, productId } = req.params;
   const { productName, productPrice, bankSettlementPrice, customerReturnPrice, stock } = req.body;
   const productImage = req.file ? `/uploads/${req.file.filename}` : null;
@@ -179,19 +403,19 @@ app.patch("/update-product/:userId/:productId", upload.single("productImage"), a
     await user.save();
     res.status(200).json({ message: "Product updated successfully", products: user.products });
   } catch (err) {
-    console.error("Update error:", err);
+    console.error("Update product error:", err);
     res.status(500).json({ message: "Failed to update product" });
   }
 });
 
 /*
-  NEW: BULK STOCK UPDATE
+  BULK STOCK UPDATE
   Request:
-    PATCH /bulk-update-stock/:userId
+    PATCH /api/bulk-update-stock/:userId
     Body: { updates: [ { productId: "...", stock: 123 }, ... ] }
   Response: { message, products }
 */
-app.patch("/bulk-update-stock/:userId", async (req, res) => {
+app.patch("/api/bulk-update-stock/:userId", async (req, res) => {
   const { userId } = req.params;
   const { updates } = req.body;
 

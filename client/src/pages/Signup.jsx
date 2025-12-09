@@ -22,7 +22,7 @@ export default function Signup() {
     }
 
     try {
-      const response = await axios.post("http://localhost:5000/signup", input);
+      const response = await axios.post("http://localhost:5000/api/signup", input);
       alert(response.data.message); // show success message
       navigate("/"); // redirect to login
     } catch (err) {

@@ -1,4 +1,4 @@
-// Products.jsx
+Products.jsx
 import React, { useEffect, useRef, useState } from "react";
 import Sidebar from "../components/Sidebar";
 import axios from "axios";
